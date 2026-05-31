@@ -1,34 +1,41 @@
+import 'dotenv/config'; // CRITICAL: This forces the .env to load before any other imports!
 import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import helmet from 'helmet';
 
-// Load environment variables
-dotenv.config();
+import authRoutes from './routes/auth.js';
+import widgetRoutes from './routes/widget.js';
 
 const app = express();
 
-// --- SECURITY MIDDLEWARE ---
-app.use(helmet());
-
-// --- CORS CONFIG ---
+// CORS (keep early)
 app.use(cors({
     origin: process.env.FRONTEND_URL,
     credentials: true
 }));
 
-// --- STRIPE WEBHOOK (CRITICAL: MUST BE BEFORE express.json) ---
-// We use express.raw() here so Stripe can verify the cryptographic signature.
-app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), (req, res) => {
-    console.log('Webhook endpoint hit (Logic to be implemented in Phase 4)');
-    res.status(200).send('Webhook endpoint ready');
-});
+// Stripe webhook MUST be raw AND isolated BEFORE json middleware
+app.post(
+    '/api/webhooks/stripe',
+    express.raw({ type: 'application/json' }),
+    (req, res) => {
+        const sig = req.headers['stripe-signature'];
 
-// --- JSON BODY PARSER (For all other routes) ---
+        // DO NOT trust this yet — verification comes in Phase 4
+        console.warn('Stripe webhook received. Signature:', sig ? 'present' : 'missing');
+
+        res.status(200).send('Webhook endpoint ready');
+    }
+);
+
+// Security middleware
+app.use(helmet());
+
+// JSON parser (AFTER webhook ONLY)
 app.use(express.json({ limit: '10mb' }));
 
-// --- JSON ERROR HANDLER ---
+// JSON error handler
 app.use((err, req, res, next) => {
     if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
         return res.status(400).json({
@@ -36,11 +43,14 @@ app.use((err, req, res, next) => {
             message: 'Invalid JSON payload'
         });
     }
-
     next();
 });
 
-// --- HEALTH ROUTE ---
+// Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/widget', widgetRoutes);
+
+// Health
 app.get('/api/health', (req, res) => {
     res.status(200).json({
         status: 'success',
@@ -49,7 +59,7 @@ app.get('/api/health', (req, res) => {
     });
 });
 
-// --- SERVER CONFIG & BOOT ---
+// Server boot
 const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
@@ -60,10 +70,7 @@ const startServer = async () => {
 
         console.log('⏳ Connecting to MongoDB Atlas...');
 
-        // Stabilize mongoose query behavior
         mongoose.set('strictQuery', true);
-
-        // 5-second timeout so it fails fast if your IP isn't whitelisted
         await mongoose.connect(process.env.MONGODB_URI, {
             serverSelectionTimeoutMS: 5000
         });
@@ -77,8 +84,6 @@ const startServer = async () => {
 
     } catch (error) {
         console.error('❌ Failed to start server:', error.message);
-
-        // If it fails here, it's usually the MongoDB IP Access List
         process.exit(1);
     }
 };
