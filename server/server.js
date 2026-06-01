@@ -1,56 +1,46 @@
-import 'dotenv/config'; // CRITICAL: This forces the .env to load before any other imports!
+import 'dotenv/config';
 import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
 import helmet from 'helmet';
 
+import { env } from './config/env.js';
+
 import authRoutes from './routes/auth.js';
 import widgetRoutes from './routes/widget.js';
+import webhookRoutes from './routes/webhooks.js'; // NEW: Imported Webhook routes
+import { errorHandler } from './middleware/errorHandler.js'; // NEW: Imported Error Handler
 
 const app = express();
 
-// CORS (keep early)
+// --- CORS CONFIG ---
 app.use(cors({
-    origin: process.env.FRONTEND_URL,
+    origin: env.FRONTEND_URL,
     credentials: true
 }));
 
-// Stripe webhook MUST be raw AND isolated BEFORE json middleware
-app.post(
-    '/api/webhooks/stripe',
-    express.raw({ type: 'application/json' }),
-    (req, res) => {
-        const sig = req.headers['stripe-signature'];
-
-        // DO NOT trust this yet — verification comes in Phase 4
-        console.warn('Stripe webhook received. Signature:', sig ? 'present' : 'missing');
-
-        res.status(200).send('Webhook endpoint ready');
-    }
-);
-
-// Security middleware
+// --- SECURITY MIDDLEWARE ---
 app.use(helmet());
 
-// JSON parser (AFTER webhook ONLY)
+// --- STRIPE WEBHOOK (CRITICAL: MUST BE BEFORE express.json) ---
+app.use('/api/webhooks', express.raw({ type: 'application/json' }), webhookRoutes);
+
+// --- JSON BODY PARSER ---
 app.use(express.json({ limit: '10mb' }));
 
-// JSON error handler
+// --- JSON ERROR HANDLER ---
 app.use((err, req, res, next) => {
     if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
-        return res.status(400).json({
-            status: 'error',
-            message: 'Invalid JSON payload'
-        });
+        return res.status(400).json({ status: 'error', message: 'Invalid JSON payload' });
     }
     next();
 });
 
-// Routes
+// --- MOUNT ROUTES ---
 app.use('/api/auth', authRoutes);
 app.use('/api/widget', widgetRoutes);
 
-// Health
+// --- HEALTH ROUTE ---
 app.get('/api/health', (req, res) => {
     res.status(200).json({
         status: 'success',
@@ -59,27 +49,22 @@ app.get('/api/health', (req, res) => {
     });
 });
 
-// Server boot
-const PORT = process.env.PORT || 5000;
+// --- GLOBAL ERROR HANDLER (MUST BE LAST MIDDLEWARE) ---
+app.use(errorHandler);
 
+// --- SERVER CONFIG & BOOT ---
 const startServer = async () => {
     try {
-        if (!process.env.MONGODB_URI) {
-            throw new Error('MONGODB_URI is missing in .env file.');
-        }
-
         console.log('⏳ Connecting to MongoDB Atlas...');
 
         mongoose.set('strictQuery', true);
-        await mongoose.connect(process.env.MONGODB_URI, {
-            serverSelectionTimeoutMS: 5000
-        });
+        await mongoose.connect(env.MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
 
         console.log('✅ Connected to MongoDB Atlas successfully!');
 
-        app.listen(PORT, () => {
-            console.log(`🚀 Server running on port ${PORT}`);
-            console.log(`🩺 Health check: http://localhost:${PORT}/api/health`);
+        app.listen(env.PORT, () => {
+            console.log(`🚀 Server running on port ${env.PORT}`);
+            console.log(`🩺 Health check: http://localhost:${env.PORT}/api/health`);
         });
 
     } catch (error) {
