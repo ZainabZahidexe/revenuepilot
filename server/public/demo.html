@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FakeSaaS - Powered by RevenuePilot</title>
+    <!-- We use Tailwind via CDN just for this dummy page to look nice fast -->
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen">
+
+    <div class="bg-white p-10 rounded-2xl shadow-xl text-center max-w-md">
+        <h1 class="text-3xl font-bold text-gray-800 mb-4">Super AI Copywriter</h1>
+        <p class="text-gray-500 mb-8">Generate 10x better copy in seconds. Join 10,000+ happy marketers.</p>
+        
+        <div class="border-2 border-blue-500 rounded-xl p-6 bg-blue-50">
+            <h2 class="text-2xl font-black text-blue-700">$29 / month</h2>
+            <p class="text-sm text-blue-600 mb-6">Cancel anytime.</p>
+            
+            <!-- This is the button our Widget will attach to! -->
+            <button id="buy-pro-plan" class="w-full bg-blue-600 text-white font-bold py-3 rounded-lg shadow hover:bg-blue-700 transition">
+                Subscribe Now
+            </button>
+        </div>
+    </div>
+
+    <!-- 1. Include the RevenuePilot Widget Script -->
+    <script src="/widget.js"></script>
+
+    <!-- 2. Initialize it with our Plan IDs -->
+    <script>
+        // We will put our real MongoDB Plan ID here during Phase 8 (Seed Data)
+        RevenuePilot({
+            buttonId: 'buy-pro-plan',
+            planId: '65f1a2b3c4d5e6f7a8b9c0d1', // Placeholder! We will replace this.
+            billingCycle: 'monthly'
+        });
+    </script>
+</body>
+</html>

@@ -1,3 +1,4 @@
+import metricsRoutes from './routes/metrics.js';
 import 'dotenv/config';
 import express from 'express';
 import mongoose from 'mongoose';
@@ -36,10 +37,13 @@ app.use((err, req, res, next) => {
     next();
 });
 
+// --- SERVE PUBLIC WIDGET ---
+app.use(express.static('public'));
+
 // --- MOUNT ROUTES ---
 app.use('/api/auth', authRoutes);
 app.use('/api/widget', widgetRoutes);
-
+app.use('/api/metrics', metricsRoutes);
 // --- HEALTH ROUTE ---
 app.get('/api/health', (req, res) => {
     res.status(200).json({
