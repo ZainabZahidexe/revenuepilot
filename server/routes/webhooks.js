@@ -1,7 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import { stripe } from '../services/stripeService.js';
-import { resend } from '../services/emailService.js';
+import { sendInvoiceEmail, sendDunningEmail } from '../services/emailService.js';
 import { env } from '../config/env.js';
 import Subscription from '../models/Subscription.js';
 import PaymentEvent from '../models/PaymentEvent.js';
@@ -25,9 +25,8 @@ router.post('/stripe', async (req, res) => {
         return res.status(400).send(`Webhook Error: ${err.message}`);
     }
 
-    // --- 2. ATOMIC IDEMPOTENCY LOCK (Mentor's ultimate fix) ---
+    // --- 2. ATOMIC IDEMPOTENCY LOCK ---
     try {
-        // $setOnInsert guarantees this only writes if the event doesn't exist yet
         const existingLock = await PaymentEvent.findOneAndUpdate(
             { stripeEventId: event.id },
             {
@@ -38,12 +37,26 @@ router.post('/stripe', async (req, res) => {
                     customerEmail: event.data.object.customer_email || event.data.object.customer_details?.email || null
                 }
             },
-            { upsert: true, new: false } // new: false returns the OLD document (null if it was just inserted)
+            { upsert: true, new: false }
         );
 
         if (existingLock) {
-            console.log(`⚠️ [${event.id}] Event already processing or processed. Ignoring.`);
-            return res.status(200).send('Already handled');
+            if (existingLock.status === 'processed' || existingLock.status === 'processing') {
+                console.log(`⚠️ [${event.id}] Event already processing or processed. Ignoring.`);
+                return res.status(200).send('Already handled');
+            }
+            
+            const retryLock = await PaymentEvent.findOneAndUpdate(
+                { stripeEventId: event.id, status: 'failed' },
+                { status: 'processing', $inc: { retryAttempt: 1 } },
+                { new: true }
+            );
+
+            if (!retryLock) {
+                console.log(`⚠️ [${event.id}] Another worker grabbed the retry lock. Ignoring.`);
+                return res.status(200).send('Already handled');
+            }
+            console.log(`🔄 [${event.id}] Retrying previously failed webhook (Attempt ${retryLock.retryAttempt})...`);
         }
     } catch (err) {
         console.error(`❌ [${event.id}] DB Error acquiring atomic lock: ${err.message}`);
@@ -61,13 +74,18 @@ router.post('/stripe', async (req, res) => {
                 if (!email) throw new Error(`Missing customer email for session ${session.id}`);
                 if (!session.subscription) throw new Error(`Missing subscription ID on session ${session.id}`);
 
-                const stripeSubscription = await stripe.subscriptions.retrieve(session.subscription);
+                let stripeSubscription;
+                try {
+                    stripeSubscription = await stripe.subscriptions.retrieve(session.subscription);
+                } catch (err) {
+                    throw new Error(`Failed retrieving Stripe subscription ${session.subscription}: ${err.message}`);
+                }
+
                 const { planId, billingCycle } = stripeSubscription.metadata;
 
                 if (!mongoose.Types.ObjectId.isValid(planId)) throw new Error(`Invalid planId metadata: ${planId}`);
                 if (!['monthly', 'yearly'].includes(billingCycle)) throw new Error(`Invalid billingCycle metadata: ${billingCycle}`);
 
-                // Write to DB
                 const subResult = await Subscription.findOneAndUpdate(
                     { stripeSubscriptionId: session.subscription },
                     {
@@ -82,9 +100,7 @@ router.post('/stripe', async (req, res) => {
                     { upsert: true, new: true, setDefaultsOnInsert: true }
                 );
 
-                // Mentor Fix: Ensure DB write actually succeeded before moving on
                 if (!subResult) throw new Error('Subscription database write failed');
-
                 console.log(`✅ [${event.id}] Subscription created for ${email}`);
                 break;
             }
@@ -98,14 +114,14 @@ router.post('/stripe', async (req, res) => {
                         status: updatedSub.status,
                         currentPeriodEnd: new Date(updatedSub.current_period_end * 1000)
                     },
-                    { new: true } // No upsert!
+                    { new: true }
                 );
 
-                // It's possible the update arrives before checkout.session.completed. 
-                // If so, subResult is null. We throw an error so Stripe retries it later.
-                if (!subResult) throw new Error(`Subscription ${updatedSub.id} not found in DB yet to update`);
-
-                console.log(`🔄 [${event.id}] Subscription updated in DB for ${updatedSub.id}`);
+                if (!subResult) {
+                    console.warn(`⚠️ [${event.id}] Subscription ${updatedSub.id} not found in DB yet to update`);
+                } else {
+                    console.log(`🔄 [${event.id}] Subscription updated in DB for ${updatedSub.id}`);
+                }
                 break;
             }
 
@@ -130,17 +146,9 @@ router.post('/stripe', async (req, res) => {
                     if (!invResult) throw new Error('Invoice database write failed');
                     console.log(`🧾 [${event.id}] Invoice saved for ${invoice.customer_email}`);
 
-                    if (resend && invoice.customer_email) {
-                        try {
-                            await resend.emails.send({
-                                from: 'RevenuePilot <onboarding@resend.dev>',
-                                to: invoice.customer_email,
-                                subject: 'Your Receipt from RevenuePilot',
-                                html: `<p>Thank you for your payment!</p><p>You can download your PDF invoice here: <a href="${invoice.invoice_pdf}">Download Invoice</a></p>`
-                            });
-                        } catch (emailErr) {
-                            console.error(`⚠️ [${event.id}] Email failed: ${emailErr.message}`);
-                        }
+                    if (invoice.customer_email && invoice.invoice_pdf) {
+                        sendInvoiceEmail(invoice.customer_email, invoice.invoice_pdf)
+                            .catch(err => console.error(`[${event.id}] [EmailError] ${err.message}`));
                     }
                 }
                 break;
@@ -156,20 +164,15 @@ router.post('/stripe', async (req, res) => {
                         { new: true }
                     );
 
-                    if (!failResult) throw new Error('Failed to update subscription to past_due');
-                    console.log(`⚠️ [${event.id}] Payment failed. Status set to past_due.`);
+                    if (!failResult) {
+                        console.warn(`⚠️ [${event.id}] Failed payment on missing sub ${failedInvoice.subscription}`);
+                    } else {
+                        console.log(`⚠️ [${event.id}] Payment failed. Status set to past_due.`);
+                    }
                     
-                    if (resend && failedInvoice.customer_email) {
-                        try {
-                            await resend.emails.send({
-                                from: 'RevenuePilot <onboarding@resend.dev>',
-                                to: failedInvoice.customer_email,
-                                subject: 'Action Required: Payment Failed',
-                                html: `<p>We were unable to process your subscription payment.</p><p>Please update your billing details.</p>`
-                            });
-                        } catch (emailErr) {
-                            console.error(`⚠️ [${event.id}] Dunning email failed: ${emailErr.message}`);
-                        }
+                    if (failedInvoice.customer_email) {
+                        sendDunningEmail(failedInvoice.customer_email)
+                            .catch(err => console.error(`[${event.id}] [EmailError] ${err.message}`));
                     }
                 }
                 break;
@@ -183,8 +186,11 @@ router.post('/stripe', async (req, res) => {
                     { new: true }
                 );
 
-                if (!cancelResult) throw new Error('Failed to update subscription to canceled');
-                console.log(`❌ [${event.id}] Subscription canceled in DB for ${canceledSub.id}`);
+                if (!cancelResult) {
+                    console.warn(`⚠️ [${event.id}] Cancel request for missing sub ${canceledSub.id}`);
+                } else {
+                    console.log(`❌ [${event.id}] Subscription canceled in DB for ${canceledSub.id}`);
+                }
                 break;
             }
 
@@ -193,25 +199,31 @@ router.post('/stripe', async (req, res) => {
         }
 
         // --- 4. SUCCESS UNLOCK ---
-        // We only reach here if the DB writes actually succeeded!
-        await PaymentEvent.findOneAndUpdate(
-            { stripeEventId: event.id },
+        const markProcessed = await PaymentEvent.findOneAndUpdate(
+            { stripeEventId: event.id, status: 'processing' },
             { status: 'processed' }
         );
+        
+        if (!markProcessed) {
+            console.error(`❌ [${event.id}] Critical: Failed to update audit log to 'processed'`);
+        }
 
     } catch (err) {
         console.error(`❌ [${event.id}] Fatal Error processing webhook logic: ${err.message}`);
         
-        // --- 5. FAILURE UNLOCK (Preserve audit history) ---
-        await PaymentEvent.findOneAndUpdate(
-            { stripeEventId: event.id },
-            { 
-                status: 'failed',
-                error: err.message
-            }
-        );
+        // --- 5. FAILURE UNLOCK (MENTOR FIX: Strict Processing State Target) ---
+        try {
+            await PaymentEvent.findOneAndUpdate(
+                { stripeEventId: event.id, status: 'processing' }, // Strict state transition
+                { 
+                    status: 'failed',
+                    error: err.message
+                }
+            );
+        } catch (auditErr) {
+            console.error(`❌ [${event.id}] CRITICAL: Failed to update audit log to 'failed': ${auditErr.message}`);
+        }
         
-        // Return 500 so Stripe automatically retries later
         return res.status(500).send('Webhook processing failed');
     }
 
