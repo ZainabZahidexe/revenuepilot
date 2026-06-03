@@ -108,7 +108,9 @@ router.post('/stripe', async (req, res) => {
                 );
 
                 if (!subResult) throw new Error('Subscription database write failed');
-                console.log(`✅ [${event.id}] Subscription created for ${email}`);
+                // Fire the welcome/receipt email instantly!
+                    sendInvoiceEmail(email, `${env.FRONTEND_URL}/dashboard`)
+                    .catch(err => console.error(`[${event.id}] [EmailError] ${err.message}`));
                 break;
             }
 
