@@ -5,9 +5,16 @@ export const resend = env.RESEND_API_KEY ? new Resend(env.RESEND_API_KEY) : null
 
 // Template 1: Invoice Receipt
 export const sendInvoiceEmail = async (customerEmail, pdfUrl) => {
-    if (!resend || !customerEmail) return;
+    if (!resend || !customerEmail) {
+        console.log(`⚠️ Email skipped: Missing Resend key or Customer Email`);
+        return;
+    }
+    
     try {
-        await resend.emails.send({
+        console.log(`✉️ Attempting to send receipt to ${customerEmail}...`);
+        
+        // RESEND v3 FIX: We must capture the 'error' object directly!
+        const { error } = await resend.emails.send({
             from: 'RevenuePilot <onboarding@resend.dev>',
             to: customerEmail,
             subject: 'Your Receipt from RevenuePilot',
@@ -20,6 +27,14 @@ export const sendInvoiceEmail = async (customerEmail, pdfUrl) => {
                 </div>
             `
         });
+
+        // If Resend rejected it, force it to crash loudly so we can read the message!
+        if (error) {
+            throw new Error(`Resend API Blocked it: ${error.message}`);
+        }
+        
+        console.log(`✅ Email sent successfully to ${customerEmail}!`);
+
     } catch (err) {
         console.error(`⚠️ Email Delivery Failed for ${customerEmail}: ${err.message}`);
         throw err;
@@ -30,7 +45,7 @@ export const sendInvoiceEmail = async (customerEmail, pdfUrl) => {
 export const sendDunningEmail = async (customerEmail) => {
     if (!resend || !customerEmail) return;
     try {
-        await resend.emails.send({
+        const { error } = await resend.emails.send({
             from: 'RevenuePilot <onboarding@resend.dev>',
             to: customerEmail,
             subject: 'Action Required: Payment Failed',
@@ -42,6 +57,9 @@ export const sendDunningEmail = async (customerEmail) => {
                 </div>
             `
         });
+
+        if (error) throw new Error(`Resend API Blocked it: ${error.message}`);
+
     } catch (err) {
         console.error(`⚠️ Dunning Delivery Failed for ${customerEmail}: ${err.message}`);
         throw err;

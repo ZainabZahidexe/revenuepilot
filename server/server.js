@@ -21,7 +21,9 @@ app.use(cors({
 }));
 
 // --- SECURITY MIDDLEWARE ---
-app.use(helmet());
+app.use(helmet({
+    contentSecurityPolicy: false, // Disables the strict CSP so our demo page can load Tailwind and run inline scripts!
+}));
 
 // --- STRIPE WEBHOOK (CRITICAL: MUST BE BEFORE express.json) ---
 app.use('/api/webhooks', express.raw({ type: 'application/json' }), webhookRoutes);
