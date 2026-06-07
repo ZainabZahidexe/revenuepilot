@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Success from './pages/Success';
@@ -6,7 +6,8 @@ import Cancel from './pages/Cancel';
 
 function App() {
   return (
-    <BrowserRouter>
+    // The HashRouter is completely immune to Vercel 404 errors!
+    <HashRouter>
       <Routes>
         <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<Login />} />
@@ -14,7 +15,7 @@ function App() {
         <Route path="/success" element={<Success />} />
         <Route path="/cancel" element={<Cancel />} />
       </Routes>
-    </BrowserRouter>
+    </HashRouter>
   );
 }
 

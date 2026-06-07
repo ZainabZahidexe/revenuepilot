@@ -85,8 +85,8 @@ router.post('/checkout', async (req, res) => {
 
             allow_promotion_codes: true,
 
-            success_url: `${process.env.FRONTEND_URL}/success?session_id={CHECKOUT_SESSION_ID}`,
-            cancel_url: `${process.env.FRONTEND_URL}/cancel`,
+            success_url: `${process.env.FRONTEND_URL}/#/success?session_id={CHECKOUT_SESSION_ID}`,
+            cancel_url: `${process.env.FRONTEND_URL}/#/cancel`,
 
             subscription_data: {
                 metadata: {
